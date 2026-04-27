@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>КОНТРА-СТРАЙК: ОПЕРАЦИЯ "ЩИТ" | Тактический шутер</title>
+    <style>
+        * {
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: radial-gradient(circle at 20% 30%, #0a0f1e, #03060c);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Segoe UI', 'Orbitron', 'Courier New', monospace;
+            font-weight: bold;
+        }
+
+        .game-container {
+            background: #000000aa;
+            border-radius: 36px;
+            padding: 20px 20px 24px;
+            box-shadow: 0 25px 40px rgba(0,0,0,0.6), inset 0 1px 2px rgba(255,255,255,0.1);
+            backdrop-filter: blur(2px);
+        }
+
+        canvas {
+            display: block;
+            margin: 0 auto;
+            border-radius: 20px;
+            box-shadow: 0 0 0 3px #ffd966, 0 0 0 8px #1e2a3a, 0 20px 30px black;
+            cursor: crosshair;
+        }
+
+        .info-panel {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            margin-top: 20px;
+            gap: 25px;
+            flex-wrap: wrap;
+            background: #0f1722cc;
+            backdrop-filter: blur(8px);
+            padding: 12px 24px;
+            border-radius: 60px;
+            border: 1px solid #ffd96677;
+        }
+
+        .stats {
+            display: flex;
+            gap: 32px;
+            background: #00000066;
+            padding: 6px 18px;
+            border-radius: 40px;
+        }
+
+        .stat {
+            color: #f5f9ff;
+            text-shadow: 0 0 5px #00a6ff;
+            font-size: 1.5rem;
+            letter-spacing: 1px;
+        }
+
+        .stat span {
+            color: #ffd966;
+            font-size: 1.8rem;
+            font-weight: 900;
+            margin-right: 6px;
+        }
+
+        .ammo {
+            background: #1e2a2f;
+            padding: 6px 22px;
+            border-radius: 32px;
+            font-family: monospace;
+            font-size: 1.9rem;
+            font-weight: bold;
+            letter-spacing: 4px;
+            color: #f0f0f0;
+            border: 1px solid #ffaa33;
+            box-shadow: inset 0 0 5px #00000055, 0 2px 4px black;
+        }
+
+        .restart-btn {
+            background: #e25822;
+            border: none;
+            font-family: inherit;
+            font-weight: bold;
+            font-size: 1.2rem;
+            padding: 6px 20px;
+            border-radius: 60px;
+            color: white;
+            cursor: pointer;
+            box-shadow: 0 4px 0 #6d2e0e;
+            transition: 0.07s linear;
+        }
+        .restart-btn:active {
+            transform: translateY(2px);
+            box-shadow: 0 1px 0 #6d2e0e;
+        }
+
+        .controls-tip {
+            color: #8ea3c2;
+            font-size: 0.8rem;
+            background: #010a14aa;
+            padding: 6px 14px;
+            border-radius: 50px;
+            font-weight: normal;
+        }
+
+        @media (max-width: 860px) {
+            .stat { font-size: 1.1rem; }
+            .stat span { font-size: 1.4rem; }
+            .ammo { font-size: 1.3rem; padding: 2px 16px; }
+            .info-panel { gap: 12px; justify-content: center; }
+        }
+    </style>
+</head>
+<body>
+<div>
+    <div class="game-container">
+        <canvas id="gameCanvas" width="1000" height="600"></canvas>
+        <div class="info-panel">
+            <div class="stats">
+                <div class="stat"><span>🔥</span> <span id="scoreValue">0</span></div>
+                <div class="stat"><span>💀</span> <span id="killValue">0</span></div>
+                <div class="stat"><span>❤️</span> <span id="healthValue">100</span></div>
+            </div>
+            <div class="ammo" id="ammoDisplay">🔫 30/ ∞</div>
+            <button class="restart-btn" id="restartGameBtn">⚡ НОВАЯ ОПЕРАЦИЯ</button>
+            <div class="controls-tip">🎯 МЫШЬ: прицел | ЛКМ / ПРОБЕЛ — выстрел | R — перезарядка</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    (function(){
+        // ---------- ИГРОВОЙ ДВИЖОК "КОНТРА-СТРАЙК: ЗАЩИТА БАЗЫ" ----------
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Размеры
+        const W = 1000, H = 600;
+
+        // ----- ИГРОВЫЕ ПАРАМЕТРЫ -----
+        let score = 0;          // очки за уничтожение
+        let killCount = 0;
+        let health = 100;
+        let gameActive = true;
+        let reloading = false;
+        let reloadTimer = null;
+
+        // Оружие
+        let currentAmmo = 30;
+        const MAX_AMMO = 30;
+        let infiniteReserve = true;   // по смыслу CS: магазин + бесконечный резерв (для простоты)
+        
+        // Время между выстрелами (RPM ~ 600)
+        let shootCooldown = false;
+        let shootTimer = null;
+        const SHOOT_DELAY_MS = 120;   // ~ 8 выстрелов в секунду (тактический режим)
+
+        // Позиция прицела (мыши)
+        let aimX = W/2, aimY = H/2;
+        
+        // ------ ВРАГИ (террористы) ------
+        let enemies = [];
+        let spawnInterval = null;
+        let gameLoopId = null;
+        
+        // Эффекты: попадания, кровь, дымка
+        let hitEffects = [];    // {x, y, timer}
+        
+        // Визуальная отдача (микро тряска прицела)
+        let recoilOffset = 0;
+        
+        // ----- СПАВН ВРАГОВ (как раунды, но динамически) -----
+        const MAX_ENEMIES = 8;
+        const BASE_SPAWN_DELAY = 950;   // мс
+        
+        // Класс врага - тактический боевик
+        class Enemy {
+            constructor(x, y, hp, speed, color) {
+                this.x = x;
+                this.y = y;
+                this.hp = hp;
+                this.maxHp = hp;
+                this.speed = speed;
+                this.color = color;
+                this.size = 32;    // ширина/высота хитбокса ~28
+                this.attackCooldown = 0;  // для атаки на игрока
+                this.damage = 12;   // урон при контакте
+                this.type = "terrorist";
+                this.agroRange = 320;
+            }
+            
+            update(playerX, playerY, deltaTime) {
+                if (!gameActive) return;
+                // движение к игроку (как террористы бегут на базу)
+                let dx = playerX - this.x;
+                let dy = playerY - this.y;
+                let dist = Math.hypot(dx, dy);
+                if(dist > 0.5) {
+                    let move = Math.min(this.speed * deltaTime, dist - 5);
+                    let stepX = (dx / dist) * move;
+                    let stepY = (dy / dist) * move;
+                    this.x += stepX;
+                    this.y += stepY;
+                }
+                // ограничение по краям (чтобы не уходили за границы)
+                this.x = Math.min(Math.max(this.x, 15), W - 15);
+                this.y = Math.min(Math.max(this.y, 40), H - 30);
+                
+                // атака игрока при касании (урон и отбрасывание)
+                if (dist < 32) {
+                    if (this.attackCooldown <= 0 && gameActive && health > 0) {
+                        health = Math.max(0, health - this.damage);
+                        this.attackCooldown = 0.8; // секундная задержка между атаками
+                        updateUI();
+                        if(health <= 0) {
+                            gameActive = false;
+                            clearIntervalsAndLoops();
+                            updateUI();
+                        }
+                        // эффект удара
+                        addHitEffect(playerX, playerY, "#ff0000");
+                    }
+                }
+                if(this.attackCooldown > 0) this.attackCooldown -= deltaTime;
+            }
+            
+            draw(ctx) {
+                // стиль "террорист" в балаклаве
+                ctx.save();
+                ctx.shadowBlur = 0;
+                // голова/тело
+                ctx.beginPath();
+                ctx.rect(this.x-15, this.y-18, 30, 36);
+                ctx.fillStyle = this.color;
+                ctx.fill();
+                ctx.fillStyle = "#2c1e0f";
+                ctx.beginPath();
+                ctx.ellipse(this.x, this.y-6, 10, 12, 0, 0, Math.PI*2);
+                ctx.fill();
+                ctx.fillStyle = "#111";
+                ctx.beginPath();
+                ctx.ellipse(this.x-5, this.y-9, 3, 4, 0, 0, Math.PI*2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(this.x+5, this.y-9, 3, 4, 0, 0, Math.PI*2);
+                ctx.fill();
+                ctx.fillStyle = "#aa2e1e";
+                ctx.beginPath();
+                ctx.ellipse(this.x, this.y-2, 6, 4, 0, 0, Math.PI*2);
+                ctx.fill();
+                // полоска здоровья
+                let hpPercent = this.hp / this.maxHp;
+                ctx.fillStyle = "#6a0f0f";
+                ctx.fillRect(this.x-18, this.y-26, 36, 6);
+                ctx.fillStyle = "#70ff70";
+                ctx.fillRect(this.x-18, this.y-26, 36 * hpPercent, 5);
+                // оружие
+                ctx.fillStyle = "#3a3a3a";
+                ctx.fillRect(this.x+12, this.y-4, 14, 5);
+                ctx.restore();
+            }
+            
+            takeDamage(amount) {
+                this.hp -= amount;
+                if(this.hp <= 0) {
+                    return true; // убит
+                }
+                return false;
+            }
+        }
+        
+        // вспомогательные функции эффектов
+        function addHitEffect(x, y, color="#ffaa44") {
+            hitEffects.push({x: x, y: y, life: 0.45, color: color});
+        }
+        
+        // спавн врага (рандомные параметры)
+        function spawnEnemy() {
+            if(!gameActive) return;
+            if(enemies.length >= MAX_ENEMIES+1) return;
+            // спавн с краев карты (как в cs: рандомная позиция на границе)
+            let side = Math.floor(Math.random() * 4); // 0-3
+            let x, y;
+            const padding = 35;
+            if(side === 0) { // сверху
+                x = Math.random() * (W - 100) + 50;
+                y = -padding;
+            } else if(side === 2) { // снизу
+                x = Math.random() * (W - 100) + 50;
+                y = H + padding;
+            } else if(side === 1) { // справа
+                x = W + padding;
+                y = Math.random() * (H - 100) + 50;
+            } else {
+                x = -padding;
+                y = Math.random() * (H - 100) + 50;
+            }
+            // здоровье и скорость (баланс)
+            let hp = Math.floor(Math.random() * 3) + 2; // 2-4 хита
+            let speed = 105 + Math.random() * 55; // пикселей в секунду
+            let colorChoice = ["#6f4f37", "#7c5e3a", "#5d3a1a", "#826644"];
+            let color = colorChoice[Math.floor(Math.random()*colorChoice.length)];
+            let enemy = new Enemy(x, y, hp, speed, color);
+            enemies.push(enemy);
+        }
+        
+        // начало спавна
+        function startSpawning() {
+            if(spawnInterval) clearInterval(spawnInterval);
+            spawnInterval = setInterval(() => {
+                if(gameActive && enemies.length < MAX_ENEMIES) {
+                    spawnEnemy();
+                    // иногда двойной спавн для напряжения
+                    if(Math.random()<0.25 && enemies.length < MAX_ENEMIES-1) spawnEnemy();
+                } else if(!gameActive){
+                    // ничего
+                }
+            }, BASE_SPAWN_DELAY);
+        }
+        
+        // ВЫСТРЕЛ (логика попадания)
+        function shoot() {
+            if(!gameActive) return false;
+            if(reloading) return false;
+            if(shootCooldown) return false;
+            if(currentAmmo <= 0) {
+                // сухой щелчок (визуальный)
+                playDryFireEffect();
+                return false;
+            }
+            // расход патрона
+            currentAmmo--;
+            updateUI();
+            // отдача
+            recoilOffset = 6;
+            setTimeout(()=> { recoilOffset = 0; }, 80);
+            // кулдаун
+            shootCooldown = true;
+            if(shootTimer) clearTimeout(shootTimer);
+            shootTimer = setTimeout(() => { shootCooldown = false; }, SHOOT_DELAY_MS);
+            
+            // определение попадания: луч от центра игрока до прицела (с учетом разброса, но честный хит)
+            let fromX = W/2, fromY = H-45; // точка стрельбы (игрок)
+            let dirX = aimX - fromX;
+            let dirY = aimY - fromY;
+            let len = Math.hypot(dirX, dirY);
+            if(len < 0.01) return;
+            let normX = dirX / len;
+            let normY = dirY / len;
+            
+            // проверка врагов на дистанции
+            let closestDist = 800;
+            let hitEnemy = null;
+            for(let i=0; i<enemies.length; i++) {
+                let e = enemies[i];
+                // коллизия окружности: центр врага + радиус15
+                let toEnemyX = e.x - fromX;
+                let toEnemyY = e.y - fromY;
+                let proj = toEnemyX * normX + toEnemyY * normY;
+                if(proj < 0) continue;
+                let closestPointX = fromX + normX * proj;
+                let closestPointY = fromY + normY * proj;
+                let distToCenter = Math.hypot(closestPointX - e.x, closestPointY - e.y);
+                if(distToCenter < 22 && proj < closestDist) {
+                    closestDist = proj;
+                    hitEnemy = e;
+                }
+            }
+            
+            if(hitEnemy) {
+                // урон (от 26 до 41, зависит от региона)
+                let dmg = Math.floor(Math.random() * 19) + 28; // ~28-46
+                let killed = hitEnemy.takeDamage(dmg);
+                addHitEffect(hitEnemy.x, hitEnemy.y-8, "#ffaa55");
+                if(killed) {
+                    // устранение врага
+                    const index = enemies.indexOf(hitEnemy);
+                    if(index !== -1) enemies.splice(index,1);
+                    score += 100;
+                    killCount++;
+                    updateUI();
+                    // добавить эффект взрыва/крови
+                    addHitEffect(hitEnemy.x, hitEnemy.y, "#ff6600");
+                    // бонусная механика: иногда дроп патрона? (просто атмосфера)
+                    if(currentAmmo < MAX_AMMO && Math.random()<0.25){
+                        currentAmmo = Math.min(MAX_AMMO, currentAmmo+3);
+                        updateUI();
+                    }
+                } else {
+                    addHitEffect(hitEnemy.x, hitEnemy.y, "#cc8844");
+                }
+            } else {
+                // попадание в стену - рикошет / дым
+                addHitEffect(aimX, aimY, "#bbaa77");
+            }
+            // контроль окончания игры
+            if(health <= 0) gameActive = false;
+            if(!gameActive) clearIntervalsAndLoops();
+            return true;
+        }
+        
+        function playDryFireEffect() {
+            addHitEffect(aimX, aimY, "#888888");
+            recoilOffset = 2;
+            setTimeout(()=>{ if(recoilOffset===2) recoilOffset=0; }, 60);
+        }
+        
+        // перезарядка
+        function startReload() {
+            if(!gameActive) return;
+            if(reloading) return;
+            if(currentAmmo === MAX_AMMO) return;
+            reloading = true;
+            if(reloadTimer) clearTimeout(reloadTimer);
+            reloadTimer = setTimeout(() => {
+                if(gameActive) {
+                    currentAmmo = MAX_AMMO;
+                    updateUI();
+                }
+                reloading = false;
+                reloadTimer = null;
+            }, 1400);
+            updateUI();
+        }
+        
+        function cancelReloadIfNeeded() {
+            if(reloading && reloadTimer){
+                clearTimeout(reloadTimer);
+                reloading=false;
+                reloadTimer=null;
+                updateUI();
+            }
+        }
+        
+        // обновить цифры интерфейса
+        function updateUI() {
+            document.getElementById('scoreValue').innerText = score;
+            document.getElementById('killValue').innerText = killCount;
+            document.getElementById('healthValue').innerText = health;
+            let ammoText = reloading ? `🔄 ПЕРЕЗАРЯДКА...` : `🔫 ${currentAmmo} / ∞`;
+            document.getElementById('ammoDisplay').innerHTML = ammoText;
+            if(health <= 0){
+                document.getElementById('healthValue').style.color = "#ff6666";
+            } else {
+                document.getElementById('healthValue').style.color = "#ffd966";
+            }
+        }
+        
+        // ---- ОБНОВЛЕНИЕ ИГРЫ (ФИЗИКА)----
+        let lastTimestamp = 0;
+        function gameUpdate(now) {
+            if(!lastTimestamp) { lastTimestamp = now; requestAnimationFrame(gameUpdate); return; }
+            let delta = Math.min(0.033, (now - lastTimestamp) / 1000);
+            if(delta <= 0) { lastTimestamp = now; requestAnimationFrame(gameUpdate); return; }
+            lastTimestamp = now;
+            
+            if(gameActive) {
+                // обновляем всех врагов
+                for(let i=0; i<enemies.length; i++) {
+                    let enemy = enemies[i];
+                    enemy.update(W/2, H-50, delta);
+                }
+                // удаляем мертвых? нет, самоудаление в takeDamage, но дополнительная чистка
+                enemies = enemies.filter(e => e.hp > 0);
+                
+                // проверка смерти игрока после апдейта здоровья
+                if(health <= 0) {
+                    gameActive = false;
+                    clearIntervalsAndLoops();
+                    updateUI();
+                }
+                
+                // сложность: если врагов слишком мало, ускорить спавн динамически? но база нормальная
+            }
+            
+            // эффекты жизни
+            for(let i=0; i<hitEffects.length; i++) {
+                hitEffects[i].life -= delta;
+            }
+            hitEffects = hitEffects.filter(e => e.life > 0);
+            
+            // рендер
+            renderCanvas();
+            requestAnimationFrame(gameUpdate);
+        }
+        
+        function renderCanvas() {
+            ctx.clearRect(0, 0, W, H);
+            // ---- стилизованная карта "инферно-лайт" ----
+            let grad = ctx.createLinearGradient(0,0,0,H);
+            grad.addColorStop(0,"#232c3b");
+            grad.addColorStop(1,"#121a26");
+            ctx.fillStyle = grad;
+            ctx.fillRect(0,0,W,H);
+            // текстура бетона/асфальта
+            ctx.fillStyle = "#3c2e2a55";
+            for(let i=0;i<200;i++) {
+                ctx.fillRect( (i*131)%W, (i*57)%H, 8, 4);
+            }
+            // центральная зона (база CT)
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = "#3b4d5e88";
+            ctx.beginPath();
+            ctx.rect(W/2-110, H-110, 220, 80);
+            ctx.fill();
+            ctx.fillStyle = "#ffaa3344";
+            ctx.beginPath();
+            ctx.arc(W/2, H-48, 45, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = "#d4af37";
+            ctx.font = "bold 12monospace";
+            ctx.fillText("⚡ ЗАЩИТА БАЗЫ ⚡", W/2-70, H-55);
+            // стены/ящики
+            ctx.fillStyle = "#7a5a4a";
+            ctx.fillRect(120, H-140, 70, 45);
+            ctx.fillRect(W-210, H-170, 80, 60);
+            
+            //---- ОТРИСОВКА ВРАГОВ----
+            for(let e of enemies) e.draw(ctx);
+            
+            // ---- ИГРОК (спецназ) ----
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = "#2c5e6e";
+            ctx.beginPath();
+            ctx.rect(W/2-18, H-68, 36, 52);
+            ctx.fill();
+            ctx.fillStyle = "#567d8a";
+            ctx.beginPath();
+            ctx.ellipse(W/2, H-45, 15, 18, 0, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = "#ffcc88";
+            ctx.beginPath();
+            ctx.ellipse(W/2-6, H-52, 3, 4, 0, 0, Math.PI*2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(W/2+6, H-52, 3, 4, 0, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = "#232323";
+            ctx.fillRect(W/2-4, H-50, 8, 6);
+            // шлем
+            ctx.fillStyle = "#2e6b45";
+            ctx.fillRect(W/2-14, H-61, 28, 10);
+            
+            // ПРИЦЕЛ (динамический + отдача)
+            let cx = aimX + (Math.random() * recoilOffset * 0.6 - recoilOffset*0.3);
+            let cy = aimY + (Math.random() * recoilOffset * 0.4);
+            ctx.beginPath();
+            ctx.strokeStyle = "#fff9c4";
+            ctx.lineWidth = 2;
+            ctx.moveTo(cx-18, cy);
+            ctx.lineTo(cx-8, cy);
+            ctx.moveTo(cx+8, cy);
+            ctx.lineTo(cx+18, cy);
+            ctx.moveTo(cx, cy-18);
+            ctx.lineTo(cx, cy-8);
+            ctx.moveTo(cx, cy+8);
+            ctx.lineTo(cx, cy+18);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(cx, cy, 6, 0, Math.PI*2);
+            ctx.strokeStyle = "#ffbb55";
+            ctx.setLineDash([3,4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.arc(cx, cy, 3, 0, Math.PI*2);
+            ctx.fillStyle = "#ffaa33aa";
+            ctx.fill();
+            
+            // эффекты попаданий
+            for(let ef of hitEffects) {
+                ctx.globalAlpha = ef.life * 0.9;
+                ctx.beginPath();
+                ctx.arc(ef.x, ef.y, 11, 0, Math.PI*2);
+                ctx.fillStyle = ef.color;
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(ef.x-2, ef.y-2, 4, 0, Math.PI*2);
+                ctx.fillStyle = "#ffffffaa";
+                ctx.fill();
+                ctx.globalAlpha = 1;
+            }
+            // индикатор перезарядки
+            if(reloading && gameActive){
+                ctx.font = "bold 18monospace";
+                ctx.fillStyle = "#ffcc77";
+                ctx.shadowBlur = 0;
+                ctx.fillText("⚡ ПЕРЕЗАРЯДКА...", W/2-100, H-130);
+            }
+            if(!gameActive){
+                ctx.font = "800 34monospace";
+                ctx.fillStyle = "#ff4d4d";
+                ctx.shadowColor = "black";
+                ctx.fillText("❌ МИССИЯ ПРОВАЛЕНА ❌", W/2-210, H/2-40);
+                ctx.font = "bold 20px monospace";
+                ctx.fillStyle = "#dddddd";
+                ctx.fillText("Нажмите 'НОВАЯ ОПЕРАЦИЯ'", W/2-160, H/2+30);
+            }
+        }
+        
+        // восстановление игры
+        function restartGame() {
+            // сброс всех таймеров
+            clearIntervalsAndLoops();
+            enemies = [];
+            hitEffects = [];
+            score = 0;
+            killCount = 0;
+            health = 100;
+            currentAmmo = MAX_AMMO;
+            gameActive = true;
+            reloading = false;
+            shootCooldown = false;
+            if(reloadTimer) clearTimeout(reloadTimer);
+            if(shootTimer) clearTimeout(shootTimer);
+            reloadTimer = null;
+            shootTimer = null;
+            recoilOffset = 0;
+            updateUI();
+            // стартовые враги (2-3)
+            for(let i=0;i<3;i++) spawnEnemy();
+            startSpawning();
+        }
+        
+        function clearIntervalsAndLoops() {
+            if(spawnInterval) clearInterval(spawnInterval);
+            spawnInterval = null;
+        }
+        
+        // ---- ОБРАБОТЧИКИ МЫШИ / КЛАВИАТУРЫ ----
+        function initControls() {
+            canvas.addEventListener('mousemove', (e) => {
+                const rect = canvas.getBoundingClientRect();
+                const scaleX = canvas.width / rect.width;
+                const scaleY = canvas.height / rect.height;
+                let mouseX = (e.clientX - rect.left) * scaleX;
+                let mouseY = (e.clientY - rect.top) * scaleY;
+                aimX = Math.min(W-20, Math.max(20, mouseX));
+                aimY = Math.min(H-50, Math.max(40, mouseY));
+            });
+            canvas.addEventListener('click', (e) => {
+                e.preventDefault();
+                if(!gameActive) return;
+                cancelReloadIfNeeded();
+                shoot();
+            });
+            window.addEventListener('keydown', (e) => {
+                if(e.code === 'Space' || e.code === 'KeyR') {
+                    e.preventDefault();
+                    if(!gameActive) return;
+                    if(e.code === 'Space') {
+                        cancelReloadIfNeeded();
+                        shoot();
+                    } else if(e.code === 'KeyR') {
+                        if(!reloading && gameActive && currentAmmo < MAX_AMMO) startReload();
+                    }
+                }
+            });
+            canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+        }
+        
+        // ЗАПУСК
+        function init() {
+            initControls();
+            restartGame(); // начальное состояние с врагами и спавном
+            requestAnimationFrame(gameUpdate);
+        }
+        
+        document.getElementById('restartGameBtn').addEventListener('click', () => {
+            clearIntervalsAndLoops();
+            restartGame();
+        });
+        
+        init();
+    })();
+</script>
+</body>
+</html>
